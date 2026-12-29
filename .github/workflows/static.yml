@@ -1,0 +1,67 @@
+name: Publish XEN CREATIVE INDEX
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # The existing repository remains the source of NEWS, videos and shop updates.
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      publish: ${{ steps.source.outputs.publish }}
+    steps:
+      - name: Check the public source revision before downloading media
+        id: source
+        run: |
+          set -euo pipefail
+          sha=$(git ls-remote --exit-code https://github.com/XENCSJ/portfolio.git refs/heads/main | cut -f1)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            current=$(curl -fsS --retry 2 --max-time 20 https://xencsj.github.io/revision.txt || true)
+            if [[ "$current" == "$sha" ]]; then exit 0; fi
+          fi
+          echo 'publish=yes' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.source.outputs.publish == 'yes'
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: steps.source.outputs.publish == 'yes'
+        with:
+          repository: XENCSJ/portfolio
+          ref: ${{ steps.source.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - name: Build short routes and verify canonical URLs
+        if: steps.source.outputs.publish == 'yes'
+        run: |
+          python3 -I build.py source public
+          git -C source rev-parse HEAD > public/revision.txt
+          for f in public/xen-{analytics,places,news}.js public/common.js; do node --check "$f"; done
+      - uses: actions/upload-pages-artifact@v4
+        if: steps.source.outputs.publish == 'yes'
+        with:
+          path: public
+  deploy:
+    needs: build
+    if: needs.build.outputs.publish == 'yes'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
